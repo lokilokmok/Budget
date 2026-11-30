@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the hostable index.html from app.html (app.html is also the preview page).
+# Run from anywhere: builds ../index.html (repo root) from app.html (app.html is also the preview page).
 cd "$(dirname "$0")"
 {
 cat <<'HEAD'
@@ -23,4 +23,4 @@ cat <<'HEAD'
 HEAD
 cat app.html
 printf '\n</body>\n</html>\n'
-} > index.html
+} > ../index.html
