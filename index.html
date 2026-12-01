@@ -212,16 +212,17 @@ const DEFAULT_CATS = [
 ];
 // keyword -> category (flow: "out" default, "in" for incomes / refunds)
 const DICT = [
-  ["courses",["carrefour","leclerc","auchan","lidl","intermarche","monoprix","franprix","casino","super u","hyper u","aldi","picard","grand frais","biocoop","naturalia","netto","boulangerie","marche u","cora","match"]],
+  ["courses",["carrefour","leclerc","auchan","lidl","intermarche","monoprix","franprix","casino","super u","hyper u","aldi","picard","grand frais","biocoop","naturalia","netto","ecomiam","boulangerie","marche u","cora","match"]],
   ["carburant",["total energies","totalenergies","esso","shell","station","avia","carburant","bp "]],
   ["transport",["sncf","ratp","navigo","bolt","blablacar","peage","autoroute","sanef","aprr","parking","indigo","tcl","uber trip","uber bv"]],
   ["energie",["edf","engie","ekwateur","ohm energie","mint energie","gaz de bordeaux"]],
   ["eau",["veolia","suez","eau de","saur"]],
-  ["internet",["freebox","free telecom","orange","sfr","bouygues","bbox"]],
-  ["mobile",["free mobile","sosh","red by sfr","b&you","prixtel","la poste mobile"]],
+  ["mobile",["free mobile","sosh","red by sfr","b&you","prixtel","la poste mobile","abonnement mobile"]],
+  ["internet",["freebox","free telecom","orange","sfr","bouygues","bbox","abonnement fibre"]],
+  ["interne",["virement depuis","virement vers","livret a","vir interne"]],
   ["streaming",["netflix","spotify","disney","deezer","canal","prime video","amazon prime","apple.com","icloud","youtube","dazn"]],
   ["sport",["basic fit","basic-fit","fitness park","neoness","keepcool","on air"]],
-  ["sante",["pharmacie","doctolib","docteur","medecin","dentiste","opticien","laboratoire","cpam","ameli","mutuelle"]],
+  ["sante",["dr ","pharmacie","doctolib","docteur","medecin","dentiste","opticien","laboratoire","cpam","ameli","mutuelle"]],
   ["resto",["restaurant","mcdo","mcdonald","burger king","kfc","uber eats","ubereats","deliveroo","just eat","starbucks","sushi","pizza","brasserie","o tacos","five guys"]],
   ["shopping",["amazon","zara","h&m","fnac","darty","ikea","decathlon","kiabi","primark","shein","vinted","cdiscount","action ","boulanger","leroy merlin","castorama","uniqlo"]],
   ["beaute",["sephora","nocibe","marionnaud","coiffeur","coiffure","yves rocher","barbier"]],
@@ -611,7 +612,8 @@ function guessCat(label, flow, who){
     if(SALARY.some(k=>n.includes(k))){ const a=norm(S.names.p1), b=norm(S.names.p2); if(b&&n.includes(b)) return "sal2"; if(a&&n.includes(a)) return "sal1"; return who==="p2"?"sal2":"sal1"; }
     if(/cpam|ameli|mutuelle/.test(n)) return catById("sante")?"sante":null;
     if(/ caf |allocations familiales/.test(n)) return catById("caf")?"caf":null;
-    return null;
+    if(/virement depuis|virement vers|livret a|vir interne/.test(n)) return catById("interne")?"interne":null;
+    if(!/ rbt |rembours|avoir/.test(n)) return null;
   }
   for(const [cat,keys] of DICT){ if(cat==="caf") continue; if(keys.some(k=>n.includes(k.startsWith(" ")?k:k)) && catById(cat)) return cat; }
   return null;
@@ -628,16 +630,17 @@ function viewImport(){
   let html = '<h2>Importer un relevé</h2>';
   if(!imp || !imp.rows){
     html += '<section class="card stack" style="gap:12px"><div class="field"><label>Ce relevé appartient à</label><div class="who" role="group">'+["p1","p2","commun"].map(w=>'<button data-act="impWho" data-v="'+w+'" aria-pressed="'+((imp&&imp.who||"p1")===w)+'">'+esc(whoName(w))+'</button>').join("")+'</div></div>'+
-      '<label class="drop" for="csvfile"><input id="csvfile" type="file" accept=".csv,text/csv,text/plain"><div style="font-weight:700;font-size:16px">Choisir un fichier CSV</div><div class="muted" style="font-size:13px;margin-top:4px">Boursorama, Hello bank et la plupart des banques françaises</div></label>'+
-      (imp&&imp.error?'<div class="banner" style="background:color-mix(in srgb,var(--bad) 14%,transparent)"><span>'+esc(imp.error)+'</span></div>':"")+'</section>';
+      '<label class="drop" for="csvfile"><input id="csvfile" type="file" accept=".csv,.pdf,text/csv,text/plain,application/pdf"><div style="font-weight:700;font-size:16px">Choisir un relevé (CSV ou PDF)</div><div class="muted" style="font-size:13px;margin-top:4px">Boursorama, Hello bank et la plupart des banques françaises. Le fichier est lu sur ce téléphone, il n\u2019est envoyé nulle part.</div></label>'+
+      (imp&&imp.loading?'<div class="banner"><span>Lecture du PDF…</span></div>':'')+(imp&&imp.error?'<div class="banner" style="background:color-mix(in srgb,var(--bad) 14%,transparent)"><span>'+esc(imp.error)+'</span></div>':"")+'</section>';
     html += '<section class="card"><h2 style="margin-bottom:8px">Où trouver le fichier ?</h2>'+
-      '<div class="kv" style="display:block"><b>Boursorama</b><div class="muted" style="font-size:13.5px">Sur boursorama.com : Mon compte › Mes opérations › bouton « Exporter » › format CSV. L’appli mobile ne permet pas l’export, passez par Safari.</div></div>'+
+      '<div class="kv" style="display:block"><b>Boursorama</b><div class="muted" style="font-size:13.5px">Le relevé mensuel en PDF (Espace client › Mes documents) se choisit directement ici. Vous pouvez aussi exporter la liste des opérations en CSV depuis boursorama.com.</div></div>'+
       '<div class="kv" style="display:block"><b>Hello bank</b><div class="muted" style="font-size:13.5px">Sur hellobank.fr : Mes comptes › Relevé d’opérations › « Télécharger » › format CSV (ou Excel, à enregistrer en CSV).</div></div>'+
       '<div class="kv" style="display:block"><b>Sur iPhone</b><div class="muted" style="font-size:13.5px">Le fichier téléchargé arrive dans l’app Fichiers ; choisissez-le ici avec « Choisir un fichier CSV ».</div></div></section>';
     return html;
   }
   const sel = imp.rows.filter(r=>r.keep).length;
   const unc = imp.rows.filter(r=>r.keep&&!r.cat).length;
+  if(imp.check) html += imp.check.ok ? '<div class="banner"><span>✓ Relevé vérifié : solde de départ '+esc(money(imp.check.open))+' + opérations = nouveau solde '+esc(money(imp.check.close))+'. Rien n\u2019a été oublié.</span></div>' : '<div class="banner" style="background:color-mix(in srgb,var(--bad) 14%,transparent)"><span>Attention : les opérations lues ne retombent pas exactement sur le nouveau solde du relevé. Vérifiez la liste.</span></div>';
   html += '<div class="banner"><span><b>'+imp.rows.length+'</b> opérations lues'+(imp.dups?', <b>'+imp.dups+'</b> déjà présentes (décochées)':'')+'. Vérifiez les catégories puis importez.</span></div>';
   html += '<section class="card" style="padding-top:6px">'+imp.rows.map((r,i)=>'<div class="irow'+(r.dup?" dup":"")+'"><input type="checkbox" data-act="impKeep" data-i="'+i+'" '+(r.keep?"checked":"")+' aria-label="Importer cette ligne"><div style="min-width:0"><div class="t"><b>'+esc(r.label||"(sans libellé)")+'</b><span class="num" style="font-weight:700;color:'+(r.flow==="in"?"var(--good)":"var(--ink)")+'">'+(r.flow==="in"?"+":"−")+esc(money(r.amount))+'</span></div><div class="muted num" style="font-size:12px">'+esc(new Date(r.date+"T12:00:00").toLocaleDateString("fr-FR"))+(r.dup?" · déjà importée":"")+(r.auto&&r.cat?" · catégorie devinée":"")+(r.cat&&S.ops.some(o=>o.src==="auto"&&o.cat===r.cat&&ymOf(o.date)===ymOf(r.date))?" · remplace le prélèvement prévu":"")+'</div>'+catSelect(r.cat,'data-act="impCat" data-i="'+i+'"')+'</div></div>').join("")+'</section>';
   html += '<div style="position:sticky;bottom:calc(var(--nav-h) + 12px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;z-index:5"><button class="btn ghost" data-act="impCancel" style="background:var(--surface)">Annuler</button><button class="btn primary" style="flex:1" data-act="impGo" '+(sel?"":"disabled")+'>Importer '+sel+' opération'+(sel>1?"s":"")+(unc?' ('+unc+' à classer)':'')+'</button></div>';
@@ -725,21 +728,86 @@ function render(){
   const f=$("#csvfile"); if(f) f.addEventListener("change", onFile);
   const rs=$("#restore"); if(rs) rs.addEventListener("change", onRestore);
 }
+/* ---------- PDF statements (read on the device with pdf.js, never uploaded) ---------- */
+function loadPdfJs(){
+  if(window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  return new Promise((res,rej)=>{ const sc=document.createElement("script"); sc.src="lib/pdf.min.js"; sc.onload=()=>{ try{ window.pdfjsLib.GlobalWorkerOptions.workerSrc="lib/pdf.worker.min.js"; res(window.pdfjsLib); }catch(e){ rej(e); } }; sc.onerror=()=>rej(new Error("Lecteur PDF indisponible (connexion ?)")); document.head.appendChild(sc); });
+}
+async function pdfLines(buf){
+  const lib = await loadPdfJs();
+  const doc = await lib.getDocument({data:buf}).promise;
+  const lines=[];
+  for(let n=1;n<=doc.numPages;n++){
+    const page = await doc.getPage(n); const tc = await page.getTextContent();
+    const items = tc.items.filter(it=>it.str && it.str.trim()).map(it=>({s:it.str.trim(), x:it.transform[4], y:it.transform[5], w:it.width||0}));
+    items.sort((a,b)=>b.y-a.y||a.x-b.x);
+    let curL=null;
+    for(const it of items){ if(curL && Math.abs(curL.y-it.y)<=3) curL.items.push(it); else { curL={page:n,y:it.y,items:[it]}; lines.push(curL); } }
+    for(const l of lines) if(l.page===n) l.items.sort((a,b)=>a.x-b.x);
+  }
+  return lines;
+}
+const RE_AMT = /^[+-]?\d{1,3}(?:[ .  ]?\d{3})*,\d{2}$/;
+const RE_D = /^(\d{2})[\/.](\d{2})(?:[\/.](\d{2,4}))?$/;
+function analyzePdfLines(lines){
+  // statement period: the latest full date found in the document sets the default year
+  let endY=null, endM=null;
+  for(const l of lines) for(const it of l.items){ const m=it.s.match(/(\d{2})\/(\d{2})\/(\d{4})/g); if(m) for(const d of m){ const [dd,mm,yy]=d.split("/"); const k=yy+mm; if(!endY || k>endY+pad(endM)){ endY=yy; endM=+mm; } } }
+  let colDeb=null, colCred=null; const out=[]; let last=null; let openBal=null, closeBal=null;
+  const SKIP=/solde|total|report|nouveau solde|ancien solde|page \d/;
+  for(const l of lines){
+    const txt = norm(l.items.map(i=>i.s).join(" "));
+    const balAmt = () => { const a=l.items.filter(i=>RE_AMT.test(i.s)); return a.length?parseNum(a[a.length-1].s):null; };
+    if(/solde au/.test(txt) && openBal===null){ openBal=balAmt(); }
+    if(/nouveau solde/.test(txt)){ const v=balAmt(); if(v!==null) closeBal=v; }
+    const hd = l.items.find(i=>/^debit/.test(norm(i.s))), hc = l.items.find(i=>/^credit/.test(norm(i.s)));
+    if(hd && hc){ colDeb=hd.x+hd.w/2; colCred=hc.x+hc.w/2; last=null; continue; }
+    const first = l.items[0]; const dm = first && first.s.match(RE_D);
+    const amts = l.items.filter(i=>RE_AMT.test(i.s.replace(/\s+/g," ")));
+    if(dm && amts.length && !SKIP.test(txt)){
+      let y = dm[3] ? (dm[3].length===2?"20"+dm[3]:dm[3]) : endY; if(!y) continue;
+      if(!dm[3] && endM && +dm[2]>endM) y=String(+y-1);
+      const date = y+"-"+dm[2]+"-"+dm[1];
+      const a = amts[amts.length-1];
+      let v = parseNum(a.s); if(v===null||v===0) continue;
+      let flow;
+      if(a.s.trim().startsWith("-")) flow="out";
+      else if(a.s.trim().startsWith("+")) flow="in";
+      else if(colDeb!==null && colCred!==null){ const cx=a.x+a.w/2; flow = Math.abs(cx-colCred) < Math.abs(cx-colDeb) ? "in" : "out"; }
+      else flow="out";
+      const label = l.items.filter(i=>i!==first && !amts.includes(i) && !RE_D.test(i.s)).map(i=>i.s).join(" ").replace(/\s+/g," ").trim();
+      last = {date, label, amount:Math.abs(Math.round(v*100)/100), flow, x0: l.items[1]?l.items[1].x:first.x+first.w, page:l.page};
+      out.push(last); continue;
+    }
+    // continuation of the previous label (same column, no date, no amount)
+    if(last && !dm && !amts.length && l.page===last.page && !SKIP.test(txt) && l.items[0].x>=last.x0-4 && !last.more){ last.more=true; last.label = (last.label+" "+l.items.map(i=>i.s).join(" ")).replace(/\s+/g," ").trim(); continue; }
+    if(SKIP.test(txt)) last=null;
+  }
+  out.forEach(o=>{ delete o.x0; delete o.page; delete o.more; });
+  if(openBal!==null && closeBal!==null){ const net=out.reduce((a,o)=>a+(o.flow==="in"?o.amount:-o.amount),0); out.check={ok:Math.abs(openBal+net-closeBal)<0.01, open:openBal, close:closeBal}; }
+  if(!out.length) throw new Error("Je n’ai trouvé aucune opération dans ce PDF. Envoyez-le-moi pour que j’ajuste la lecture.");
+  return out;
+}
 function onFile(e){
   const file = e.target.files && e.target.files[0]; if(!file) return;
   const who = (ui.imp&&ui.imp.who)||"p1";
-  const go = text => {
+  const go = (text, parsed) => {
     try{
-      const rows = analyzeCSV(text);
+      const rows = parsed || analyzeCSV(text);
       const existing = new Set(S.ops.map(dupKey));
       let dups=0;
       const out = rows.map(r=>{ const dup = existing.has(dupKey(r)); if(dup) dups++; const cat = guessCat(r.label, r.flow, who); return Object.assign(r,{keep:!dup, dup, cat:cat||"", auto:!!cat}); });
       out.forEach(r=>{ r.replaces = !!(r.cat && S.ops.some(o=>o.src==="auto"&&o.cat===r.cat&&ymOf(o.date)===ymOf(r.date))); });
       out.sort((a,b)=>b.date.localeCompare(a.date));
-      ui.imp = {who, rows:out, dups};
+      ui.imp = {who, rows:out, dups, check: parsed && parsed.check};
     }catch(err){ ui.imp = {who, error: err.message||"Fichier illisible."}; }
     render();
   };
+  if(/\.pdf$/i.test(file.name) || file.type==="application/pdf"){
+    ui.imp = {who, error:null, loading:true}; render();
+    file.arrayBuffer().then(buf=>pdfLines(new Uint8Array(buf))).then(lines=>go(null, analyzePdfLines(lines))).catch(err=>{ ui.imp={who, error: err && err.message && !/password/i.test(err.message) ? err.message : "Impossible de lire ce PDF."}; render(); });
+    return;
+  }
   const rd = new FileReader();
   rd.onload = () => { let t = rd.result; if(t.includes("\uFFFD")){ const r2=new FileReader(); r2.onload=()=>go(r2.result); r2.readAsText(file,"windows-1252"); } else go(t); };
   rd.readAsText(file,"utf-8");
@@ -822,7 +890,7 @@ document.addEventListener("change", e=>{
 });
 window.addEventListener("hashchange", route);
 // expose pure functions for testing
-window.__budget = {analyzeCSV, guessCat, ruleKey, monthData, parseNum, parseDate, applyRecurring, dueDate, get S(){return S;}};
+window.__budget = {analyzeCSV, analyzePdfLines, pdfLines, guessCat, ruleKey, monthData, parseNum, parseDate, applyRecurring, dueDate, get S(){return S;}};
 if("serviceWorker" in navigator && location.protocol==="https:" && !/claude/.test(location.hostname)){ try{ navigator.serviceWorker.register("sw.js").catch(()=>{}); }catch(e){} }
 if(!Sync.enabled) runRecurring();
 document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible" && !Sync.enabled && runRecurring()) render(); });
