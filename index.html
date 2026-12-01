@@ -188,7 +188,7 @@ nav.tabs a[aria-current="page"]{color:var(--accent)}
 (function(){
 "use strict";
 const KEY = "foyer-budget-v1";
-const APP_VERSION = "1.3 (import PDF)";
+const APP_VERSION = "1.4 (Apple Pay)";
 const MABBR = ["Janv.","Févr.","Mars","Avr.","Mai","Juin","Juil.","Août","Sept.","Oct.","Nov.","Déc."];
 const MONTHS = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
 const GROUPS = {
@@ -338,7 +338,8 @@ const Sync = {
       const live = (ops||[]).filter(r=>!r.deleted).map(r=>r.data);
       S.ops = live; this.snap = {}; for(const o of live) this.snap[o.id]=JSON.stringify(o);
       Store.save(S); this.status="ok";
-      if(applyRecurring()){ Store.save(S); this.schedule(); }
+      let ap=0; for(const o of S.ops){ if(o.src==="applepay" && !o.g){ o.g=true; if(!o.cat) o.cat=guessCat(o.label,"out",o.who)||null; ap++; } }
+      if(applyRecurring() || ap){ Store.save(S); this.schedule(); }
       if(!meta) await this.push();
     }catch(e){ this.status="offline"; }
     if(!draft) render();
@@ -374,6 +375,32 @@ function viewLogin(){
   '<button class="btn primary" style="padding:14px" data-act="login">'+(l.mode==="up"?"Créer mon compte":"Se connecter")+'</button>'+
   (l.msg?'<div class="banner"><span>'+esc(l.msg)+'</span></div>':'')+
   '<p class="muted" style="font-size:12.5px;margin:0">Pour rejoindre le budget de votre conjoint, créez votre compte avec l’e-mail auquel il vous a invité.</p></section>';
+}
+function loadApCount(){ if(!Sync.hh) return; Sync.sb.from("quick_tokens").select("token_hash",{count:"exact",head:true}).eq("household_id",Sync.hh).then(({count,error})=>{ ui.ap=Object.assign({},ui.ap||{}, {count: error?null:count}); if(tab==="reglages"&&!draft) render(); }); }
+function viewApplePay(){
+  if(!Sync.hh) return "";
+  const a = ui.ap || {};
+  const copyRow = (label, val, k) => '<div class="field"><label>'+label+'</label><div class="search"><input readonly value="'+esc(val)+'" aria-label="'+esc(label)+'"><button class="btn small" data-act="apcopy" data-k="'+k+'">Copier</button></div></div>';
+  let h = '<section class="card stack" style="gap:10px"><h2 style="font-size:16px">Paiements Apple Pay automatiques</h2>'+
+    '<p class="muted" style="font-size:13px;margin:0">Un raccourci iPhone envoie chaque paiement Apple Pay dans l\u2019appli, quelques secondes après. Créez un code pour chaque iPhone, puis suivez les étapes.</p>';
+  if(!a.token){
+    h += '<div class="who" role="group">'+["p1","p2"].map(w=>'<button data-act="apnew" data-v="'+w+'">Code pour '+esc(whoName(w))+'</button>').join("")+'<button data-act="aprevoke" class="btn danger" style="font-size:13px">'+(ui.confirm==="aprevoke"?"Confirmer":"Révoquer tous")+'</button></div>'+
+      (a.count!=null?'<p class="muted" style="font-size:12.5px;margin:0">'+a.count+' code'+(a.count>1?"s":"")+' actif'+(a.count>1?"s":"")+'.</p>':'')+(a.msg?'<div class="banner"><span>'+esc(a.msg)+'</span></div>':'');
+  } else {
+    h += '<div class="banner"><span>Code créé pour <b>'+esc(whoName(a.who))+'</b>. Il ne s\u2019affichera qu\u2019une fois : configurez le raccourci maintenant, sur <b>son</b> iPhone.</span></div>'+
+      copyRow("1. Adresse (URL)", CFG.url+"/rest/v1/rpc/add_quick_op", "url")+
+      copyRow("2. En-tête « apikey »", CFG.key, "key")+
+      copyRow("3. Champ « p_token » (code secret)", a.token, "token")+
+      '<ol class="muted" style="font-size:13px;margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px">'+
+      '<li>App <b>Raccourcis</b> › onglet <b>Automatisation</b> › <b>+</b> › <b>Transaction</b>. Cochez vos cartes, laissez toutes les catégories, choisissez <b>Exécuter immédiatement</b>, puis Suivant › <b>Nouveau raccourci vide</b>.</li>'+
+      '<li>Ajoutez l\u2019action <b>Obtenir le contenu de l\u2019URL</b>, collez l\u2019adresse (1).</li>'+
+      '<li>Touchez la flèche : Méthode <b>POST</b>. En-têtes : <b>apikey</b> = valeur (2), et <b>Content-Type</b> = <b>application/json</b>.</li>'+
+      '<li>Corps de la requête : <b>JSON</b>. Ajoutez 4 champs de type Texte : <b>p_token</b> = code (3) ; <b>p_amount</b> = variable <b>Montant</b> ; <b>p_merchant</b> = variable <b>Commerçant</b> ; <b>p_card</b> = variable <b>Carte ou pass</b>.</li>'+
+      '<li>Touchez OK. Au prochain paiement Apple Pay, la dépense apparaît dans Opérations, marquée « Apple Pay ».</li></ol>'+
+      '<p class="muted" style="font-size:12px;margin:0">Ce code permet seulement d\u2019<b>ajouter</b> une dépense : il ne donne accès à aucune donnée. En cas de perte du téléphone, touchez « Révoquer tous ».</p>'+
+      '<button class="btn" data-act="apdone">J\u2019ai terminé</button>';
+  }
+  return h+'</section>';
 }
 function viewAccount(){
   if(!Sync.enabled) return "";
@@ -500,7 +527,7 @@ function viewOps(){
     if(o.date!==last){ if(last) list+='</div>'; last=o.date; const dd=new Date(o.date+"T12:00:00"); list+='<div class="daylabel">'+esc(dd.toLocaleDateString("fr-FR",{weekday:"long",day:"numeric",month:"long"}))+'</div><div class="oplist">'; }
     const c = catById(o.cat), g = groupOf(o);
     const initials = (c?catName(c):"?").replace(/[^A-Za-zÀ-ÿ ]/g,"").split(" ").filter(Boolean).slice(0,2).map(w=>w[0]).join("").toUpperCase()||"?";
-    list += '<button class="op" data-act="edit" data-id="'+o.id+'" style="--gc:'+(c?GROUPS[g].color:"var(--ign)")+'"><span class="ic">'+esc(initials)+'</span><span class="mid"><b>'+esc(o.label||catName(c))+'</b><small>'+esc(catName(c))+(c?"":" ⚠")+' · '+esc(whoName(o.who))+(o.src==="import"?" · importé":o.src==="auto"?" · automatique":"")+'</small></span><span class="amt num'+(o.flow==="in"?" in":"")+'">'+(o.flow==="in"?"+":"−")+esc(money(o.amount))+'</span></button>';
+    list += '<button class="op" data-act="edit" data-id="'+o.id+'" style="--gc:'+(c?GROUPS[g].color:"var(--ign)")+'"><span class="ic">'+esc(initials)+'</span><span class="mid"><b>'+esc(o.label||catName(c))+'</b><small>'+esc(catName(c))+(c?"":" ⚠")+' · '+esc(whoName(o.who))+(o.src==="import"?" · importé":o.src==="auto"?" · automatique":o.src==="applepay"?" · Apple Pay":"")+'</small></span><span class="amt num'+(o.flow==="in"?" in":"")+'">'+(o.flow==="in"?"+":"−")+esc(money(o.amount))+'</span></button>';
   }
   return html + list + '</div>';
 }
@@ -643,7 +670,7 @@ function viewImport(){
   const unc = imp.rows.filter(r=>r.keep&&!r.cat).length;
   if(imp.check) html += imp.check.ok ? '<div class="banner"><span>✓ Relevé vérifié : solde de départ '+esc(money(imp.check.open))+' + opérations = nouveau solde '+esc(money(imp.check.close))+'. Rien n\u2019a été oublié.</span></div>' : '<div class="banner" style="background:color-mix(in srgb,var(--bad) 14%,transparent)"><span>Attention : les opérations lues ne retombent pas exactement sur le nouveau solde du relevé. Vérifiez la liste.</span></div>';
   html += '<div class="banner"><span><b>'+imp.rows.length+'</b> opérations lues'+(imp.dups?', <b>'+imp.dups+'</b> déjà présentes (décochées)':'')+'. Vérifiez les catégories puis importez.</span></div>';
-  html += '<section class="card" style="padding-top:6px">'+imp.rows.map((r,i)=>'<div class="irow'+(r.dup?" dup":"")+'"><input type="checkbox" data-act="impKeep" data-i="'+i+'" '+(r.keep?"checked":"")+' aria-label="Importer cette ligne"><div style="min-width:0"><div class="t"><b>'+esc(r.label||"(sans libellé)")+'</b><span class="num" style="font-weight:700;color:'+(r.flow==="in"?"var(--good)":"var(--ink)")+'">'+(r.flow==="in"?"+":"−")+esc(money(r.amount))+'</span></div><div class="muted num" style="font-size:12px">'+esc(new Date(r.date+"T12:00:00").toLocaleDateString("fr-FR"))+(r.dup?" · déjà importée":"")+(r.auto&&r.cat?" · catégorie devinée":"")+(r.cat&&S.ops.some(o=>o.src==="auto"&&o.cat===r.cat&&ymOf(o.date)===ymOf(r.date))?" · remplace le prélèvement prévu":"")+'</div>'+catSelect(r.cat,'data-act="impCat" data-i="'+i+'"')+'</div></div>').join("")+'</section>';
+  html += '<section class="card" style="padding-top:6px">'+imp.rows.map((r,i)=>'<div class="irow'+(r.dup?" dup":"")+'"><input type="checkbox" data-act="impKeep" data-i="'+i+'" '+(r.keep?"checked":"")+' aria-label="Importer cette ligne"><div style="min-width:0"><div class="t"><b>'+esc(r.label||"(sans libellé)")+'</b><span class="num" style="font-weight:700;color:'+(r.flow==="in"?"var(--good)":"var(--ink)")+'">'+(r.flow==="in"?"+":"−")+esc(money(r.amount))+'</span></div><div class="muted num" style="font-size:12px">'+esc(new Date(r.date+"T12:00:00").toLocaleDateString("fr-FR"))+(r.ap?" · déjà reçue via Apple Pay":r.dup?" · déjà importée":"")+(r.auto&&r.cat?" · catégorie devinée":"")+(r.cat&&S.ops.some(o=>o.src==="auto"&&o.cat===r.cat&&ymOf(o.date)===ymOf(r.date))?" · remplace le prélèvement prévu":"")+'</div>'+catSelect(r.cat,'data-act="impCat" data-i="'+i+'"')+'</div></div>').join("")+'</section>';
   html += '<div style="position:sticky;bottom:calc(var(--nav-h) + 12px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;z-index:5"><button class="btn ghost" data-act="impCancel" style="background:var(--surface)">Annuler</button><button class="btn primary" style="flex:1" data-act="impGo" '+(sel?"":"disabled")+'>Importer '+sel+' opération'+(sel>1?"s":"")+(unc?' ('+unc+' à classer)':'')+'</button></div>';
   return html;
 }
@@ -672,6 +699,7 @@ function viewSettings(){
   }
   html += '<section class="card"><h2 style="font-size:16px;margin-bottom:6px">Règles d’import apprises</h2>'+(S.rules.length? S.rules.map((r,i)=>'<div class="kv"><span>« '+esc(r.k)+' » → '+esc(catName(catById(r.cat)))+'</span><button class="btn small ghost" data-act="delRule" data-i="'+i+'" aria-label="Supprimer la règle">✕</button></div>').join("") : '<p class="muted" style="font-size:13.5px;margin:0">Quand vous corrigez une catégorie à l’import, l’appli s’en souvient pour la prochaine fois.</p>')+'</section>';
   html += viewAccount();
+  html += viewApplePay();
   html += '<section class="card stack" style="gap:10px"><h2 style="font-size:16px">Sauvegarde</h2><p class="muted mt0" style="font-size:13.5px;margin:0">'+(Sync.hh?"Vos données sont enregistrées en ligne et partagées avec votre foyer. Une copie de secours reste possible ici.":"Pour l’instant, les données restent sur ce téléphone. Gardez une sauvegarde de temps en temps.")+'</p>'+
     '<div class="row" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn" data-act="export">Exporter (JSON)</button><button class="btn" data-act="copyExport">Copier la sauvegarde</button><label class="btn" for="restore" style="display:inline-block">Restaurer<input id="restore" type="file" accept=".json,application/json" hidden></label></div>'+
     (S.examples?'<button class="btn ghost" data-act="clearEx">Effacer les données d’exemple</button>':'')+
@@ -713,7 +741,7 @@ function readSheet(){
 /* ---------- main render + routing ---------- */
 const TABS = ["mois","operations","importer","bilan","reglages"];
 let tab = "mois";
-function route(){ const h=(location.hash||"").replace("#",""); tab = TABS.includes(h)?h:"mois"; ui.confirm=null; render(); try{ window.scrollTo(0,0); }catch(e){} }
+function route(){ const h=(location.hash||"").replace("#",""); tab = TABS.includes(h)?h:"mois"; if(tab==="reglages" && Sync.hh && !(ui.ap&&ui.ap.token)) loadApCount(); ui.confirm=null; render(); try{ window.scrollTo(0,0); }catch(e){} }
 function render(){
   $("#mlabel").textContent = monthLabel(cur);
   $("#mswitch").style.visibility = (tab==="importer"||tab==="reglages") ? "hidden" : "visible";
@@ -798,6 +826,9 @@ function onFile(e){
       const existing = new Set(S.ops.map(dupKey));
       let dups=0;
       const out = rows.map(r=>{ const dup = existing.has(dupKey(r)); if(dup) dups++; const cat = guessCat(r.label, r.flow, who); return Object.assign(r,{keep:!dup, dup, cat:cat||"", auto:!!cat}); });
+      const ap = S.ops.filter(o=>o.src==="applepay");
+      out.forEach(r=>{ if(r.dup || r.flow!=="out") return; const t=new Date(r.date+"T12:00:00").getTime(); const m=ap.find(o=>Math.abs(o.amount-r.amount)<0.005 && (t-new Date(o.date+"T12:00:00").getTime())/864e5>=-1 && (t-new Date(o.date+"T12:00:00").getTime())/864e5<=6 && !o._m); if(m){ m._m=true; r.dup=true; r.keep=false; r.ap=true; dups++; } });
+      ap.forEach(o=>delete o._m);
       out.forEach(r=>{ r.replaces = !!(r.cat && S.ops.some(o=>o.src==="auto"&&o.cat===r.cat&&ymOf(o.date)===ymOf(r.date))); });
       out.sort((a,b)=>b.date.localeCompare(a.date));
       ui.imp = {who, rows:out, dups, check: parsed && parsed.check};
@@ -823,7 +854,7 @@ document.addEventListener("click", e=>{
   const el = e.target.closest("[data-act]"); if(!el) return;
   const act = el.dataset.act, v = el.dataset.v;
   if(act==="closeSheet"){ if(e.target!==el && el.classList.contains("sheet-bg")) return; draft=null; ui.confirm=null; renderSheet(); return; }
-  if(act!=="delCat" && act!=="wipe" && act!=="delOp") ui.confirm=null;
+  if(act!=="delCat" && act!=="wipe" && act!=="delOp" && act!=="aprevoke") ui.confirm=null;
   switch(act){
     case "prev": cur = tab==="bilan"?shiftMonth(cur,-12):shiftMonth(cur,-1); render(); break;
     case "next": cur = tab==="bilan"?shiftMonth(cur,12):shiftMonth(cur,1); render(); break;
@@ -871,6 +902,10 @@ document.addEventListener("click", e=>{
     case "invite": { const em=($("#invmail").value||"").trim().toLowerCase(); if(!/^\S+@\S+\.\S+$/.test(em)){ toast("E-mail invalide"); return; }
       Sync.sb.from("invites").insert({household_id:Sync.hh,email:em}).then(({error})=>{ toast(error?"Invitation impossible":"Invitation enregistrée"); Sync.loadMembers(); }); break; }
     case "logout": Sync.sb.auth.signOut().then(()=>{ S=seed(false); Store.save(S); render(); }); break;
+    case "apnew": (async()=>{ const {data,error}=await Sync.sb.rpc("create_quick_token",{p_who:v}); ui.ap = error?{msg:"Création impossible. Avez-vous exécuté le script Apple Pay dans Supabase ?"}:{token:data, who:v}; render(); })(); break;
+    case "apcopy": { const a=ui.ap||{}; const val = el.dataset.k==="url"? CFG.url+"/rest/v1/rpc/add_quick_op" : el.dataset.k==="key"? CFG.key : a.token; try{ navigator.clipboard.writeText(val).then(()=>toast("Copié"),()=>toast("Sélectionnez le texte et copiez-le")); }catch(_){ toast("Sélectionnez le texte et copiez-le"); } break; }
+    case "apdone": ui.ap={}; loadApCount(); render(); break;
+    case "aprevoke": if(ui.confirm!=="aprevoke"){ ui.confirm="aprevoke"; render(); return; } ui.confirm=null; Sync.sb.from("quick_tokens").delete().eq("household_id",Sync.hh).then(({error})=>{ toast(error?"Révocation impossible":"Tous les codes sont révoqués"); loadApCount(); }); break;
     case "wipe": if(ui.confirm!=="wipe"){ ui.confirm="wipe"; render(); return; } { const keep=Sync.hh?{names:S.names,cats:S.cats,rules:S.rules}:null; S=seed(false); if(keep) Object.assign(S,keep); } ui.confirm=null; persist(); toast("Tout a été effacé"); render(); break;
   }
 });
