@@ -171,6 +171,7 @@ nav.tabs a[aria-current="page"]{color:var(--accent)}
 (function(){
 "use strict";
 const KEY = "foyer-budget-v1";
+const APP_VERSION = "1.3 (import PDF)";
 const MABBR = ["Janv.","Févr.","Mars","Avr.","Mai","Juin","Juil.","Août","Sept.","Oct.","Nov.","Déc."];
 const MONTHS = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
 const GROUPS = {
@@ -657,7 +658,7 @@ function viewSettings(){
   html += '<section class="card stack" style="gap:10px"><h2 style="font-size:16px">Sauvegarde</h2><p class="muted mt0" style="font-size:13.5px;margin:0">'+(Sync.hh?"Vos données sont enregistrées en ligne et partagées avec votre foyer. Une copie de secours reste possible ici.":"Pour l’instant, les données restent sur ce téléphone. Gardez une sauvegarde de temps en temps.")+'</p>'+
     '<div class="row" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn" data-act="export">Exporter (JSON)</button><button class="btn" data-act="copyExport">Copier la sauvegarde</button><label class="btn" for="restore" style="display:inline-block">Restaurer<input id="restore" type="file" accept=".json,application/json" hidden></label></div>'+
     (S.examples?'<button class="btn ghost" data-act="clearEx">Effacer les données d’exemple</button>':'')+
-    '<button class="btn danger" data-act="wipe">'+(ui.confirm==="wipe"?"Touchez encore pour tout effacer":"Tout effacer")+'</button>'+(saveOk?"":'<div class="banner" style="background:color-mix(in srgb,var(--bad) 14%,transparent)"><span>Ce navigateur bloque l’enregistrement : vos saisies seront perdues à la fermeture.</span></div>')+'</section>';
+    '<p class="muted" style="font-size:12px;margin:0">Version '+APP_VERSION+'</p><button class="btn danger" data-act="wipe">'+(ui.confirm==="wipe"?"Touchez encore pour tout effacer":"Tout effacer")+'</button>'+(saveOk?"":'<div class="banner" style="background:color-mix(in srgb,var(--bad) 14%,transparent)"><span>Ce navigateur bloque l’enregistrement : vos saisies seront perdues à la fermeture.</span></div>')+'</section>';
   return html;
 }
 
@@ -874,7 +875,11 @@ document.addEventListener("change", e=>{
 window.addEventListener("hashchange", route);
 // expose pure functions for testing
 window.__budget = {analyzeCSV, analyzePdfLines, pdfLines, guessCat, ruleKey, monthData, parseNum, parseDate, applyRecurring, dueDate, get S(){return S;}};
-if("serviceWorker" in navigator && location.protocol==="https:" && !/claude/.test(location.hostname)){ try{ navigator.serviceWorker.register("sw.js").catch(()=>{}); }catch(e){} }
+if("serviceWorker" in navigator && location.protocol==="https:" && !/claude/.test(location.hostname)){ try{
+  const hadCtrl = !!navigator.serviceWorker.controller; let reloaded=false;
+  navigator.serviceWorker.addEventListener("controllerchange",()=>{ if(hadCtrl && !reloaded && !draft){ reloaded=true; location.reload(); } });
+  navigator.serviceWorker.register("sw.js",{updateViaCache:"none"}).then(r=>{ r.update().catch(()=>{}); document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") r.update().catch(()=>{}); }); }).catch(()=>{});
+}catch(e){} }
 if(!Sync.enabled) runRecurring();
 document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible" && !Sync.enabled && runRecurring()) render(); });
 route();
