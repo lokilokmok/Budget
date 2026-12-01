@@ -153,6 +153,8 @@ nav.tabs a[aria-current="page"]{color:var(--accent)}
 .setcat{display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:8px;padding:8px 0;border-top:1px solid var(--line);align-items:center}
 .setcat input{width:100%;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:8px;font-size:15px}
 .setcat .meta{grid-column:1/-1;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.setcat .dayl{display:inline-flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)}
+.setcat .dayl input{width:58px;padding:6px;font-size:14px;text-align:center}
 .setcat select{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:6px;font-size:13px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--nav-h) + 90px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-weight:600;font-size:14px;z-index:60;max-width:90%;text-align:center}
 .muted{color:var(--muted)}
@@ -264,6 +266,31 @@ let S = Store.load() || seed(true);
 let saveOk = true;
 function persist(){ saveOk = Store.save(S); Sync.schedule(); }
 
+/* ---------- recurring entries (fixed costs, salaries, savings with a day of month) ---------- */
+const RECUR = ["fixe","revenu","epargne"];
+function dueDate(ym, day){ const y=+ym.slice(0,4), m=+ym.slice(5,7); const last=new Date(y,m,0).getDate(); return ym+"-"+pad(Math.min(day,last)); }
+const autoId = (c,ym) => "auto-"+c.id+"-"+ym;
+function hasOpIn(catId, ym){ return S.ops.some(o=>o.cat===catId && ymOf(o.date)===ym); }
+function applyRecurring(){
+  const today=todayISO(), tym=today.slice(0,7), yms=[shiftMonth(tym,-1), tym];
+  if(!Array.isArray(S.autoSkip)) S.autoSkip=[];
+  let added=0;
+  for(const c of S.cats){
+    const day=+c.day; if(!day || !(+c.budget>0) || !RECUR.includes(c.group)) continue;
+    for(const ym of yms){
+      if(c.since && ym<c.since) continue;
+      const d=dueDate(ym,day), id=autoId(c,ym);
+      if(d>today || S.autoSkip.includes(id) || hasOpIn(c.id,ym)) continue;
+      S.ops.push({id, date:d, label:catName(c), amount:+c.budget, flow:c.group==="revenu"?"in":"out", cat:c.id, who:c.id==="sal1"?"p1":c.id==="sal2"?"p2":"commun", src:"auto", t:Date.now()});
+      added++;
+    }
+  }
+  return added;
+}
+function runRecurring(){ if(applyRecurring()){ persist(); return true; } return false; }
+// a real entry (manual or imported) replaces the automatic one of the same category and month
+function dropAutoFor(catId, ym, exceptId){ const before=S.ops.length; S.ops=S.ops.filter(o=>!(o.src==="auto" && o.cat===catId && ymOf(o.date)===ym && o.id!==exceptId)); return before-S.ops.length; }
+
 /* ---------- shared sync (Supabase). Off when no config: the app stays local-only. ---------- */
 const CFG = window.BUDGET_CONFIG || {};
 const Sync = {
@@ -294,7 +321,7 @@ const Sync = {
     }catch(e){ this.status="error"; render(); }
   },
   later(){ clearTimeout(this.pt); this.pt=setTimeout(()=>this.pull(),600); },
-  metaOf(){ return JSON.stringify({names:S.names, cats:S.cats, rules:S.rules}); },
+  metaOf(){ return JSON.stringify({names:S.names, cats:S.cats, rules:S.rules, autoSkip:S.autoSkip||[]}); },
   async pull(first){
     if(!this.hh) return;
     try{
@@ -304,11 +331,12 @@ const Sync = {
         this.sb.from("meta").select("data").eq("household_id",this.hh).maybeSingle()]);
       if(e1||e2) throw (e1||e2);
       if(first && (!ops||!ops.length) && S.ops.some(o=>!o.ex)){ this.snap={}; this.metaSnap=""; await this.push(true); return this.pull(); }
-      if(meta && meta.data && meta.data.cats){ S.names=meta.data.names||S.names; S.cats=meta.data.cats; S.rules=meta.data.rules||[]; this.metaSnap=this.metaOf(); }
+      if(meta && meta.data && meta.data.cats){ S.names=meta.data.names||S.names; S.cats=meta.data.cats; S.rules=meta.data.rules||[]; S.autoSkip=meta.data.autoSkip||[]; this.metaSnap=this.metaOf(); }
       else { this.metaSnap=""; }
       const live = (ops||[]).filter(r=>!r.deleted).map(r=>r.data);
       S.ops = live; this.snap = {}; for(const o of live) this.snap[o.id]=JSON.stringify(o);
       Store.save(S); this.status="ok";
+      if(applyRecurring()){ Store.save(S); this.schedule(); }
       if(!meta) await this.push();
     }catch(e){ this.status="offline"; }
     if(!draft) render();
@@ -421,13 +449,17 @@ function viewMois(){
   if(other>0.004) parts.push({n:"Sans type / à classer", v:other, c:"var(--ign)"});
   const tot = parts.reduce((a,p)=>a+Math.max(0,p.v),0);
   let html = ex + unc;
+  const tym = todayISO().slice(0,7);
+  const upcoming = cur>=tym ? S.cats.filter(c=>+c.day && +c.budget>0 && RECUR.includes(c.group) && !hasOpIn(c.id,cur) && !(S.autoSkip||[]).includes(autoId(c,cur)) && (!c.since||cur>=c.since)).map(c=>({c, d:dueDate(cur,+c.day)})).filter(x=>cur>tym || x.d>todayISO()).sort((a,b)=>a.d.localeCompare(b.d)) : [];
+  const upOut = upcoming.filter(x=>x.c.group!=="revenu").reduce((a,x)=>a+(+x.c.budget),0);
+  const upCard = upcoming.length ? '<section class="card"><div class="row" style="margin-bottom:6px"><h2>Prochains prélèvements</h2><span class="num muted" style="font-size:13px">'+esc(money0(upOut))+' à venir</span></div>'+upcoming.map(x=>'<div class="kv"><span><span class="dot" style="background:'+GROUPS[x.c.group].color+'"></span>'+esc(catName(x.c))+' <span class="muted" style="font-size:12.5px">· le '+(+x.d.slice(8,10))+'</span></span><span class="num'+(x.c.group==="revenu"?'" style="color:var(--good)':'')+'">'+(x.c.group==="revenu"?"+":"−")+esc(money(+x.c.budget))+'</span></div>').join("")+'<p class="muted" style="font-size:12px;margin:8px 0 0">Ajoutés automatiquement à leur date. Un relevé importé les remplace par le montant réel.</p></section>' : "";
   html += '<section class="hero" aria-label="Reste à dépenser"><div class="eyebrow">Reste à dépenser · '+esc(MONTHS[+cur.slice(5,7)-1])+'</div>'+
     '<div class="big num">'+esc(money(d.reste))+'</div>'+
     '<div class="sub num">Revenus reçus '+esc(money0(income))+' − dépenses '+esc(money0(d.dep))+' − épargne '+esc(money0(d.g.epargne))+'</div>'+
     '<div class="meter"><i style="width:'+(pct(used,income)*100).toFixed(1)+'%"></i></div>'+
     '<div class="legend num"><span>'+Math.round(pct(used,income)*100)+'% des revenus utilisés</span><span>Prévu fin de mois : '+esc(money0(d.restePlan))+'</span></div></section>';
   const st = (k,lab,real,plan)=>'<div class="stat"><small><span class="dot" style="background:'+GROUPS[k].color+'"></span>'+lab+'</small><b class="num">'+esc(money0(real))+'</b><small class="num">sur '+esc(money0(plan))+'</small><div class="bar"><i style="width:'+(pct(real,plan)*100).toFixed(1)+'%;background:'+GROUPS[k].color+'"></i></div></div>';
-  html += '<div class="stats">'+st("revenu","Revenus",d.g.revenu,d.plan.revenu)+st("fixe","Dépenses",d.dep,d.plan.fixe+d.plan.variable)+st("epargne","Épargne",d.g.epargne,d.plan.epargne)+'</div>';
+  html += '<div class="stats">'+st("revenu","Revenus",d.g.revenu,d.plan.revenu)+st("fixe","Dépenses",d.dep,d.plan.fixe+d.plan.variable)+st("epargne","Épargne",d.g.epargne,d.plan.epargne)+'</div>' + upCard;
   html += '<section class="card"><div class="row" style="margin-bottom:12px"><h2>Répartition</h2><div class="seg" role="group" aria-label="Prévu ou réel"><button data-act="rep" data-v="reel" aria-pressed="'+rep+'">Réel</button><button data-act="rep" data-v="prevu" aria-pressed="'+(!rep)+'">Prévu</button></div></div>'+
     '<div class="donutwrap">'+donut(parts,tot)+'<div class="leg">'+parts.map(p=>'<div><span><span class="dot" style="background:'+p.c+'"></span>'+esc(p.n)+'</span><span class="num">'+(tot>0?Math.round(p.v/tot*100):0)+'% · '+esc(money0(p.v))+'</span></div>').join("")+'</div></div></section>';
   for(const k of ["revenu","fixe","variable","epargne"]){
@@ -437,7 +469,7 @@ function viewMois(){
       const r = d.byCat[c.id]||0, p = +c.budget||0, over = k!=="revenu" && k!=="epargne" && p>0 && r>p+0.004;
       return '<button class="cat" data-act="openCat" data-id="'+c.id+'"><div class="l1"><span>'+esc(catName(c))+(c.type==="plaisir"?'<span class="chip plaisir">plaisir</span>':"")+'</span><span class="num'+(over?" over":"")+'">'+esc(money(r))+'</span></div>'+
         '<div class="bar"><i style="width:'+(pct(r,p)*100).toFixed(1)+'%;background:'+(over?"var(--bad)":GROUPS[k].color)+'"></i></div>'+
-        '<div class="l2 num"><span>prévu '+esc(money0(p))+'</span><span'+(over?' class="over"':'')+'>'+(over?"dépassé de "+esc(money(r-p)):esc(money(Math.max(0,p-r)))+" "+resteLab)+'</span></div></button>';
+        '<div class="l2 num"><span>prévu '+esc(money0(p))+(+c.day?' · le '+(+c.day):'')+'</span><span'+(over?' class="over"':'')+'>'+(over?"dépassé de "+esc(money(r-p)):esc(money(Math.max(0,p-r)))+" "+resteLab)+'</span></div></button>';
     }).join("");
     if(k==="variable" && d.unclassOut>0) rows += '<button class="cat" data-act="goUnclass"><div class="l1"><span>À classer<span class="chip warn">'+d.unclassN+'</span></span><span class="num">'+esc(money(d.unclassOut))+'</span></div></button>';
     if(k==="revenu" && d.unclassIn>0) rows += '<button class="cat" data-act="goUnclass"><div class="l1"><span>Entrées à classer</span><span class="num">'+esc(money(d.unclassIn))+'</span></div></button>';
@@ -466,7 +498,7 @@ function viewOps(){
     if(o.date!==last){ if(last) list+='</div>'; last=o.date; const dd=new Date(o.date+"T12:00:00"); list+='<div class="daylabel">'+esc(dd.toLocaleDateString("fr-FR",{weekday:"long",day:"numeric",month:"long"}))+'</div><div class="oplist">'; }
     const c = catById(o.cat), g = groupOf(o);
     const initials = (c?catName(c):"?").replace(/[^A-Za-zÀ-ÿ ]/g,"").split(" ").filter(Boolean).slice(0,2).map(w=>w[0]).join("").toUpperCase()||"?";
-    list += '<button class="op" data-act="edit" data-id="'+o.id+'" style="--gc:'+(c?GROUPS[g].color:"var(--ign)")+'"><span class="ic">'+esc(initials)+'</span><span class="mid"><b>'+esc(o.label||catName(c))+'</b><small>'+esc(catName(c))+(c?"":" ⚠")+' · '+esc(whoName(o.who))+(o.src==="import"?" · importé":"")+'</small></span><span class="amt num'+(o.flow==="in"?" in":"")+'">'+(o.flow==="in"?"+":"−")+esc(money(o.amount))+'</span></button>';
+    list += '<button class="op" data-act="edit" data-id="'+o.id+'" style="--gc:'+(c?GROUPS[g].color:"var(--ign)")+'"><span class="ic">'+esc(initials)+'</span><span class="mid"><b>'+esc(o.label||catName(c))+'</b><small>'+esc(catName(c))+(c?"":" ⚠")+' · '+esc(whoName(o.who))+(o.src==="import"?" · importé":o.src==="auto"?" · automatique":"")+'</small></span><span class="amt num'+(o.flow==="in"?" in":"")+'">'+(o.flow==="in"?"+":"−")+esc(money(o.amount))+'</span></button>';
   }
   return html + list + '</div>';
 }
@@ -607,7 +639,7 @@ function viewImport(){
   const sel = imp.rows.filter(r=>r.keep).length;
   const unc = imp.rows.filter(r=>r.keep&&!r.cat).length;
   html += '<div class="banner"><span><b>'+imp.rows.length+'</b> opérations lues'+(imp.dups?', <b>'+imp.dups+'</b> déjà présentes (décochées)':'')+'. Vérifiez les catégories puis importez.</span></div>';
-  html += '<section class="card" style="padding-top:6px">'+imp.rows.map((r,i)=>'<div class="irow'+(r.dup?" dup":"")+'"><input type="checkbox" data-act="impKeep" data-i="'+i+'" '+(r.keep?"checked":"")+' aria-label="Importer cette ligne"><div style="min-width:0"><div class="t"><b>'+esc(r.label||"(sans libellé)")+'</b><span class="num" style="font-weight:700;color:'+(r.flow==="in"?"var(--good)":"var(--ink)")+'">'+(r.flow==="in"?"+":"−")+esc(money(r.amount))+'</span></div><div class="muted num" style="font-size:12px">'+esc(new Date(r.date+"T12:00:00").toLocaleDateString("fr-FR"))+(r.dup?" · déjà importée":"")+(r.auto&&r.cat?" · catégorie devinée":"")+'</div>'+catSelect(r.cat,'data-act="impCat" data-i="'+i+'"')+'</div></div>').join("")+'</section>';
+  html += '<section class="card" style="padding-top:6px">'+imp.rows.map((r,i)=>'<div class="irow'+(r.dup?" dup":"")+'"><input type="checkbox" data-act="impKeep" data-i="'+i+'" '+(r.keep?"checked":"")+' aria-label="Importer cette ligne"><div style="min-width:0"><div class="t"><b>'+esc(r.label||"(sans libellé)")+'</b><span class="num" style="font-weight:700;color:'+(r.flow==="in"?"var(--good)":"var(--ink)")+'">'+(r.flow==="in"?"+":"−")+esc(money(r.amount))+'</span></div><div class="muted num" style="font-size:12px">'+esc(new Date(r.date+"T12:00:00").toLocaleDateString("fr-FR"))+(r.dup?" · déjà importée":"")+(r.auto&&r.cat?" · catégorie devinée":"")+(r.cat&&S.ops.some(o=>o.src==="auto"&&o.cat===r.cat&&ymOf(o.date)===ymOf(r.date))?" · remplace le prélèvement prévu":"")+'</div>'+catSelect(r.cat,'data-act="impCat" data-i="'+i+'"')+'</div></div>').join("")+'</section>';
   html += '<div style="position:sticky;bottom:calc(var(--nav-h) + 12px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;z-index:5"><button class="btn ghost" data-act="impCancel" style="background:var(--surface)">Annuler</button><button class="btn primary" style="flex:1" data-act="impGo" '+(sel?"":"disabled")+'>Importer '+sel+' opération'+(sel>1?"s":"")+(unc?' ('+unc+' à classer)':'')+'</button></div>';
   return html;
 }
@@ -627,8 +659,8 @@ function viewSettings(){
     const sum = cs.reduce((a,c)=>a+(+c.budget||0),0);
     html += '<section class="group" style="--gc:'+GROUPS[g].color+'"><button class="ghead" data-act="setOpen" data-v="'+g+'" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;text-align:left"><h2>'+GROUPS[g].label+'</h2><span class="tot num">'+(g==="ignore"?"":esc(money0(sum))+' <small>/ mois</small> ')+(open?"▴":"▾")+'</span></button>';
     if(open){
-      html += '<div style="padding:0 16px 12px">'+(g==="ignore"?'<p class="muted" style="font-size:13px;margin:0 0 6px">Les virements entre vos propres comptes ne comptent ni comme dépense ni comme revenu.</p>':'')+cs.map(c=>'<div class="setcat"><input data-cat="'+c.id+'" data-f="name" value="'+esc(catName(c))+'" aria-label="Nom de la catégorie">'+(g==="ignore"?'<span></span>':'<input class="num" inputmode="decimal" data-cat="'+c.id+'" data-f="budget" value="'+esc(c.budget||"")+'" placeholder="0 €" aria-label="Prévu par mois">')+
-        '<div class="meta">'+((g==="fixe"||g==="variable")?'<select data-cat="'+c.id+'" data-f="type" aria-label="Type"><option value="obligatoire"'+(c.type==="obligatoire"?" selected":"")+'>obligatoire</option><option value="plaisir"'+(c.type==="plaisir"?" selected":"")+'>plaisir</option></select>':'')+
+      html += '<div style="padding:0 16px 12px">'+(RECUR.includes(g)?'<p class="muted" style="font-size:12.5px;margin:0 0 4px">Indiquez le jour du mois : l\u2019opération sera ajoutée toute seule à cette date, chaque mois.</p>':'')+(g==="ignore"?'<p class="muted" style="font-size:13px;margin:0 0 6px">Les virements entre vos propres comptes ne comptent ni comme dépense ni comme revenu.</p>':'')+cs.map(c=>'<div class="setcat"><input data-cat="'+c.id+'" data-f="name" value="'+esc(catName(c))+'" aria-label="Nom de la catégorie">'+(g==="ignore"?'<span></span>':'<input class="num" inputmode="decimal" data-cat="'+c.id+'" data-f="budget" value="'+esc(c.budget||"")+'" placeholder="0 €" aria-label="Prévu par mois">')+
+        '<div class="meta">'+(RECUR.includes(g)?'<label class="dayl">'+(g==="revenu"?"versé le":g==="epargne"?"viré le":"prélevé le")+' <input class="num" inputmode="numeric" data-cat="'+c.id+'" data-f="day" value="'+esc(c.day||"")+'" placeholder="–" aria-label="Jour du mois"></label>':'')+((g==="fixe"||g==="variable")?'<select data-cat="'+c.id+'" data-f="type" aria-label="Type"><option value="obligatoire"'+(c.type==="obligatoire"?" selected":"")+'>obligatoire</option><option value="plaisir"'+(c.type==="plaisir"?" selected":"")+'>plaisir</option></select>':'')+
         '<button class="btn small danger" data-act="delCat" data-id="'+c.id+'">'+(ui.confirm==="cat:"+c.id?"Confirmer la suppression":"Supprimer")+'</button></div></div>').join("")+
         '<button class="btn small" style="margin-top:10px" data-act="addCat" data-v="'+g+'">+ Ajouter une catégorie</button></div>';
     }
@@ -702,6 +734,7 @@ function onFile(e){
       const existing = new Set(S.ops.map(dupKey));
       let dups=0;
       const out = rows.map(r=>{ const dup = existing.has(dupKey(r)); if(dup) dups++; const cat = guessCat(r.label, r.flow, who); return Object.assign(r,{keep:!dup, dup, cat:cat||"", auto:!!cat}); });
+      out.forEach(r=>{ r.replaces = !!(r.cat && S.ops.some(o=>o.src==="auto"&&o.cat===r.cat&&ymOf(o.date)===ymOf(r.date))); });
       out.sort((a,b)=>b.date.localeCompare(a.date));
       ui.imp = {who, rows:out, dups};
     }catch(err){ ui.imp = {who, error: err.message||"Fichier illisible."}; }
@@ -736,9 +769,9 @@ document.addEventListener("click", e=>{
       if(!draft.date){ toast("Indiquez une date"); return; }
       const o={id:draft.id,date:draft.date,label:draft.label.trim(),amount:Math.abs(amt),flow:draft.flow,cat:draft.cat||null,who:draft.who,src:draft.src||"manuel",t:Date.now()};
       const i=S.ops.findIndex(x=>x.id===o.id);
-      if(i>=0){ const prev=S.ops[i]; if(prev.src==="import" && o.cat && prev.cat!==o.cat) learn(o.label,o.cat); S.ops[i]=Object.assign(prev,o); } else S.ops.push(o);
+      if(i>=0){ const prev=S.ops[i]; if(prev.src==="import" && o.cat && prev.cat!==o.cat) learn(o.label,o.cat); S.ops[i]=Object.assign(prev,o); } else { S.ops.push(o); if(o.cat && dropAutoFor(o.cat, ymOf(o.date), o.id)) toast("Remplace le prélèvement automatique"); }
       persist(); draft=null; renderSheet(); toast(i>=0?"Modifié":"Ajouté"); render(); break; }
-    case "delOp": if(ui.confirm!=="op:"+draft.id){ ui.confirm="op:"+draft.id; readSheet(); renderSheet(); return; } S.ops=S.ops.filter(x=>x.id!==draft.id); persist(); draft=null; ui.confirm=null; renderSheet(); toast("Supprimé"); render(); break;
+    case "delOp": if(ui.confirm!=="op:"+draft.id){ ui.confirm="op:"+draft.id; readSheet(); renderSheet(); return; } if(String(draft.id).startsWith("auto-")){ if(!Array.isArray(S.autoSkip)) S.autoSkip=[]; if(!S.autoSkip.includes(draft.id)) S.autoSkip.push(draft.id); } S.ops=S.ops.filter(x=>x.id!==draft.id); persist(); draft=null; ui.confirm=null; renderSheet(); toast("Supprimé"); render(); break;
     case "openCat": ui.opCat=el.dataset.id; ui.opFilter="all"; ui.opQuery=""; location.hash="#operations"; break;
     case "goUnclass": ui.opCat="__none"; ui.opFilter="all"; ui.opQuery=""; location.hash="#operations"; break;
     case "clearCat": ui.opCat=null; render(); break;
@@ -748,7 +781,7 @@ document.addEventListener("click", e=>{
     case "impCancel": ui.imp={who:(ui.imp&&ui.imp.who)||"p1"}; render(); break;
     case "impGo": {
       const who=ui.imp.who; let n=0;
-      for(const r of ui.imp.rows){ if(!r.keep) continue; S.ops.push({id:uid(),date:r.date,label:r.label,amount:r.amount,flow:r.flow,cat:r.cat||null,who,src:"import",t:Date.now()}); n++; if(r.cat && r.touched) learn(r.label,r.cat); }
+      for(const r of ui.imp.rows){ if(!r.keep) continue; if(r.cat) dropAutoFor(r.cat, ymOf(r.date)); S.ops.push({id:uid(),date:r.date,label:r.label,amount:r.amount,flow:r.flow,cat:r.cat||null,who,src:"import",t:Date.now()}); n++; if(r.cat && r.touched) learn(r.label,r.cat); }
       persist(); const months=[...new Set(ui.imp.rows.filter(r=>r.keep).map(r=>ymOf(r.date)))].sort(); if(months.length) cur=months[months.length-1];
       ui.imp={who}; toast(n+" opérations importées"); location.hash="#mois"; render(); break; }
     case "setOpen": ui.setOpen = ui.setOpen===v?null:v; render(); break;
@@ -782,14 +815,17 @@ document.addEventListener("change", e=>{
   if(t.dataset.set){ const val=t.value.trim()||(t.dataset.set==="p1"?"Personne 1":"Personne 2"); S.names[t.dataset.set]=val; persist(); render(); return; }
   if(t.dataset.cat){ const c=catById(t.dataset.cat); if(!c) return; const f=t.dataset.f;
     if(f==="budget") c.budget = parseNum(t.value)||0;
+    else if(f==="day"){ const dv=parseInt(t.value,10); const nd=(dv>=1&&dv<=31)?dv:null; if(nd && !c.day) c.since=todayISO().slice(0,7); c.day=nd; persist(); if(runRecurring()) toast(catName(c)+" ajouté pour ce mois"); render(); return; }
     else if(f==="name") c.name = t.value.trim()||c.name;
     else c[f]=t.value;
     persist(); render(); }
 });
 window.addEventListener("hashchange", route);
 // expose pure functions for testing
-window.__budget = {analyzeCSV, guessCat, ruleKey, monthData, parseNum, parseDate};
+window.__budget = {analyzeCSV, guessCat, ruleKey, monthData, parseNum, parseDate, applyRecurring, dueDate, get S(){return S;}};
 if("serviceWorker" in navigator && location.protocol==="https:" && !/claude/.test(location.hostname)){ try{ navigator.serviceWorker.register("sw.js").catch(()=>{}); }catch(e){} }
+if(!Sync.enabled) runRecurring();
+document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible" && !Sync.enabled && runRecurring()) render(); });
 route();
 Sync.init();
 })();
