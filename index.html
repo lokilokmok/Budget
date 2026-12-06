@@ -188,7 +188,7 @@ nav.tabs a[aria-current="page"]{color:var(--accent)}
 (function(){
 "use strict";
 const KEY = "foyer-budget-v1";
-const APP_VERSION = "1.6 (prélèvements visibles)";
+const APP_VERSION = "1.7 (reconnexion auto)";
 const MABBR = ["Janv.","Févr.","Mars","Avr.","Mai","Juin","Juil.","Août","Sept.","Oct.","Nov.","Déc."];
 const MONTHS = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
 const GROUPS = {
@@ -324,8 +324,17 @@ const Sync = {
       document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") this.pull(); });
       window.addEventListener("online",()=>this.push());
       this.loadMembers();
-    }catch(e){ this.status="error"; render(); }
+    }catch(e){ this.fail(e,"démarrage"); this.status="error"; render(); }
   },
+  lastError: "",
+  fail(e, step){
+    const m = (e && (e.message || e.error_description || e.details || e.hint || e.code)) || String(e||"");
+    this.lastError = step+" : "+String(m).slice(0,160);
+    // expired session: refresh it, then retry shortly; otherwise retry in 30 s
+    if(/jwt|token|expired|401|auth/i.test(m) && this.sb){ this.sb.auth.refreshSession().catch(()=>{}).finally(()=>this.retry(2000)); }
+    else this.retry(30000);
+  },
+  retry(ms){ clearTimeout(this.rt); this.rt=setTimeout(()=>{ if(!this.hh) this.start(); else this.pull(); }, ms); },
   later(){ clearTimeout(this.pt); this.pt=setTimeout(()=>this.pull(),600); },
   metaOf(){ return JSON.stringify({names:S.names, cats:S.cats, rules:S.rules, autoSkip:S.autoSkip||[]}); },
   async pull(first){
@@ -341,11 +350,11 @@ const Sync = {
       else { this.metaSnap=""; }
       const live = (ops||[]).filter(r=>!r.deleted).map(r=>r.data);
       S.ops = live; this.snap = {}; for(const o of live) this.snap[o.id]=JSON.stringify(o);
-      Store.save(S); this.status="ok"; this.loaded=true;
+      Store.save(S); this.status="ok"; this.loaded=true; this.lastError="";
       let ap=0; for(const o of S.ops){ if(o.src==="applepay" && !o.g){ o.g=true; if(!o.cat) o.cat=guessCat(o.label,"out",o.who)||null; ap++; } }
       if(applyRecurring() || ap){ Store.save(S); this.schedule(); }
       if(!meta) await this.push();
-    }catch(e){ this.status="offline"; }
+    }catch(e){ this.fail(e,"lecture"); this.status="offline"; }
     if(!draft) render();
   },
   schedule(){ if(!this.hh || !this.loaded) return; clearTimeout(this.timer); this.timer=setTimeout(()=>this.push(),400); },
@@ -361,7 +370,7 @@ const Sync = {
       const m=this.metaOf();
       if(m!==this.metaSnap){ const {error}=await this.sb.from("meta").upsert({household_id:this.hh,data:JSON.parse(m),updated_at:now}); if(error) throw error; this.metaSnap=m; }
       this.status="ok";
-    }catch(e){ this.status="offline"; }
+    }catch(e){ this.fail(e,"envoi"); this.status="offline"; }
     this.busy=false;
   },
   async loadMembers(){
@@ -481,7 +490,7 @@ function viewMois(){
   const other = rep ? Math.max(0, d.dep - d.types.obligatoire.r - d.types.plaisir.r) : 0;
   if(other>0.004) parts.push({n:"Sans type / à classer", v:other, c:"var(--ign)"});
   const tot = parts.reduce((a,p)=>a+Math.max(0,p.v),0);
-  let html = (Sync.enabled && (Sync.status==="offline"||Sync.status==="error") ? '<div class="banner" style="background:color-mix(in srgb,var(--bad) 14%,transparent)"><span>Connexion au serveur impossible : les changements seront envoyés au retour du réseau.</span></div>' : '') + ex + unc;
+  let html = (Sync.enabled && (Sync.status==="offline"||Sync.status==="error") ? '<div class="banner" style="background:color-mix(in srgb,var(--bad) 14%,transparent)"><span>Connexion au serveur impossible : les changements seront envoyés au retour du réseau.'+(Sync.lastError?'<br><small style="opacity:.8">Détail : '+esc(Sync.lastError)+'</small>':'')+'</span><button class="btn small" data-act="syncRetry">Réessayer</button></div>' : '') + ex + unc;
   const tym = todayISO().slice(0,7);
   const upcoming = upcomingFor(cur);
   const upOut = upcoming.filter(x=>x.c.group!=="revenu").reduce((a,x)=>a+(+x.c.budget),0);
@@ -928,6 +937,7 @@ document.addEventListener("click", e=>{
     case "apcopy": { const a=ui.ap||{}; const val = el.dataset.k==="url"? CFG.url+"/rest/v1/rpc/add_quick_op" : el.dataset.k==="key"? CFG.key : a.token; try{ navigator.clipboard.writeText(val).then(()=>toast("Copié"),()=>toast("Sélectionnez le texte et copiez-le")); }catch(_){ toast("Sélectionnez le texte et copiez-le"); } break; }
     case "apdone": ui.ap={}; loadApCount(); render(); break;
     case "aprevoke": if(ui.confirm!=="aprevoke"){ ui.confirm="aprevoke"; render(); return; } ui.confirm=null; Sync.sb.from("quick_tokens").delete().eq("household_id",Sync.hh).then(({error})=>{ toast(error?"Révocation impossible":"Tous les codes sont révoqués"); loadApCount(); }); break;
+    case "syncRetry": Sync.status="sync"; render(); if(Sync.hh) Sync.pull(); else Sync.start(); break;
     case "wipe": if(ui.confirm!=="wipe"){ ui.confirm="wipe"; render(); return; } { const keep=Sync.hh?{names:S.names,cats:S.cats,rules:S.rules}:null; S=seed(false); if(keep) Object.assign(S,keep); } ui.confirm=null; persist(); toast("Tout a été effacé"); render(); break;
   }
 });
