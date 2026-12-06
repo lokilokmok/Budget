@@ -171,7 +171,7 @@ nav.tabs a[aria-current="page"]{color:var(--accent)}
 (function(){
 "use strict";
 const KEY = "foyer-budget-v1";
-const APP_VERSION = "1.5 (prélèvements auto)";
+const APP_VERSION = "1.6 (prélèvements visibles)";
 const MABBR = ["Janv.","Févr.","Mars","Avr.","Mai","Juin","Juil.","Août","Sept.","Oct.","Nov.","Déc."];
 const MONTHS = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
 const GROUPS = {
@@ -464,9 +464,9 @@ function viewMois(){
   const other = rep ? Math.max(0, d.dep - d.types.obligatoire.r - d.types.plaisir.r) : 0;
   if(other>0.004) parts.push({n:"Sans type / à classer", v:other, c:"var(--ign)"});
   const tot = parts.reduce((a,p)=>a+Math.max(0,p.v),0);
-  let html = ex + unc;
+  let html = (Sync.enabled && (Sync.status==="offline"||Sync.status==="error") ? '<div class="banner" style="background:color-mix(in srgb,var(--bad) 14%,transparent)"><span>Connexion au serveur impossible : les changements seront envoyés au retour du réseau.</span></div>' : '') + ex + unc;
   const tym = todayISO().slice(0,7);
-  const upcoming = cur>=tym ? S.cats.filter(c=>+c.day && +c.budget>0 && RECUR.includes(c.group) && !billPaid(c,cur) && !(S.autoSkip||[]).includes(autoId(c,cur)) && (!c.since||cur>=c.since)).map(c=>({c, d:dueDate(cur,+c.day)})).filter(x=>cur>tym || x.d>todayISO()).sort((a,b)=>a.d.localeCompare(b.d)) : [];
+  const upcoming = upcomingFor(cur);
   const upOut = upcoming.filter(x=>x.c.group!=="revenu").reduce((a,x)=>a+(+x.c.budget),0);
   const upCard = upcoming.length ? '<section class="card"><div class="row" style="margin-bottom:6px"><h2>Prochains prélèvements</h2><span class="num muted" style="font-size:13px">'+esc(money0(upOut))+' à venir</span></div>'+upcoming.map(x=>'<div class="kv"><span><span class="dot" style="background:'+GROUPS[x.c.group].color+'"></span>'+esc(catName(x.c))+' <span class="muted" style="font-size:12.5px">· le '+(+x.d.slice(8,10))+'</span></span><span class="num'+(x.c.group==="revenu"?'" style="color:var(--good)':'')+'">'+(x.c.group==="revenu"?"+":"−")+esc(money(+x.c.budget))+'</span></div>').join("")+'<p class="muted" style="font-size:12px;margin:8px 0 0">Ajoutés automatiquement à leur date. Un relevé importé les remplace par le montant réel.</p></section>' : "";
   html += '<section class="hero" aria-label="Reste à dépenser"><div class="eyebrow">Reste à dépenser · '+esc(MONTHS[+cur.slice(5,7)-1])+'</div>'+
@@ -496,6 +496,20 @@ function viewMois(){
   return html;
 }
 
+function upcomingFor(ym){
+  const tym=todayISO().slice(0,7); if(ym<tym) return [];
+  return S.cats.filter(c=>+c.day && +c.budget>0 && RECUR.includes(c.group) && !billPaid(c,ym) && !(S.autoSkip||[]).includes(autoId(c,ym)) && (!c.since||ym>=c.since))
+    .map(c=>({c, d:dueDate(ym,+c.day)})).filter(x=>ym>tym || x.d>todayISO()).sort((a,b)=>a.d.localeCompare(b.d));
+}
+function recurStatus(c){
+  const tym=todayISO().slice(0,7), d=dueDate(tym,+c.day), id=autoId(c,tym);
+  if(!(+c.budget>0)) return {t:"Pas de montant prévu : indiquez un montant pour l’activer", warn:true};
+  const op=S.ops.find(o=>o.cat===c.id && ymOf(o.date)===tym && (o.src==="auto"||closeAmt(+o.amount,+c.budget)));
+  if(op) return {t:(op.src==="auto"?"Ajouté automatiquement le ":"Déjà payé le ")+(+op.date.slice(8,10))+" ("+money(op.amount)+")"};
+  if((S.autoSkip||[]).includes(id)) return {t:"Supprimé à la main pour ce mois"};
+  if(d>todayISO()) return {t:"Prévu le "+(+d.slice(8,10))+" "+MONTHS[+tym.slice(5,7)-1].toLowerCase()};
+  return {t:"En attente de synchronisation", warn:true};
+}
 function viewOps(){
   let ops = S.ops.filter(o=>ymOf(o.date)===cur);
   if(ui.opFilter!=="all") ops = ops.filter(o=>o.who===ui.opFilter);
@@ -508,6 +522,8 @@ function viewOps(){
   html += '<div class="search"><input id="opq" type="search" placeholder="Rechercher (ex. Carrefour)" value="'+esc(ui.opQuery)+'" aria-label="Rechercher"></div>';
   html += '<div class="seg" role="group" aria-label="Filtrer par personne" style="align-self:flex-start;max-width:100%;overflow-x:auto">'+seg+'</div>';
   if(ui.opCat) html += '<div class="banner"><span>Filtre : <b>'+esc(ui.opCat==="__none"?"À classer":catName(catById(ui.opCat)))+'</b></span><button class="btn small" data-act="clearCat">Retirer</button></div>';
+  const up = (ui.opFilter==="all" && !ui.opCat && !ui.opQuery) ? upcomingFor(cur) : [];
+  if(up.length) html += '<div class="daylabel">À venir (automatique)</div><div class="oplist">'+up.map(x=>'<div class="op" style="--gc:'+GROUPS[x.c.group].color+';opacity:.7;border-style:dashed"><span class="ic">'+(+x.d.slice(8,10))+'</span><span class="mid"><b>'+esc(catName(x.c))+'</b><small>sera ajouté le '+esc(new Date(x.d+"T12:00:00").toLocaleDateString("fr-FR",{day:"numeric",month:"long"}))+'</small></span><span class="amt num'+(x.c.group==="revenu"?" in":"")+'">'+(x.c.group==="revenu"?"+":"−")+esc(money(+x.c.budget))+'</span></div>').join("")+'</div>';
   if(!ops.length) return html+'<div class="empty">Aucune opération pour '+esc(monthLabel(cur))+'.<br>Touchez <b>+</b> pour en ajouter une, ou importez un relevé.</div>';
   let last="", list="";
   for(const o of ops){
@@ -686,6 +702,8 @@ function viewSettings(){
   }
   html += '<section class="card"><h2 style="font-size:16px;margin-bottom:6px">Règles d’import apprises</h2>'+(S.rules.length? S.rules.map((r,i)=>'<div class="kv"><span>« '+esc(r.k)+' » → '+esc(catName(catById(r.cat)))+'</span><button class="btn small ghost" data-act="delRule" data-i="'+i+'" aria-label="Supprimer la règle">✕</button></div>').join("") : '<p class="muted" style="font-size:13.5px;margin:0">Quand vous corrigez une catégorie à l’import, l’appli s’en souvient pour la prochaine fois.</p>')+'</section>';
   html += viewAccount();
+  { const rc = S.cats.filter(c=>+c.day && RECUR.includes(c.group));
+    html += '<section class="card"><h2 style="font-size:16px;margin-bottom:6px">Opérations automatiques ce mois-ci</h2>'+(rc.length? rc.map(c=>{ const st=recurStatus(c); return '<div class="kv"><span>'+esc(catName(c))+' <span class="muted" style="font-size:12px">· le '+(+c.day)+'</span></span><span style="font-size:12.5px;text-align:right;color:'+(st.warn?"var(--bad)":"var(--muted)")+'">'+esc(st.t)+'</span></div>'; }).join("") : '<p class="muted" style="font-size:13px;margin:0">Aucun jour réglé. Ouvrez Revenus, Dépenses fixes ou Épargne ci-dessus et indiquez le jour à côté de « prélevé le ».</p>')+'</section>'; }
   html += viewApplePay();
   html += '<section class="card stack" style="gap:10px"><h2 style="font-size:16px">Sauvegarde</h2><p class="muted mt0" style="font-size:13.5px;margin:0">'+(Sync.hh?"Vos données sont enregistrées en ligne et partagées avec votre foyer. Une copie de secours reste possible ici.":"Pour l’instant, les données restent sur ce téléphone. Gardez une sauvegarde de temps en temps.")+'</p>'+
     '<div class="row" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn" data-act="export">Exporter (JSON)</button><button class="btn" data-act="copyExport">Copier la sauvegarde</button><label class="btn" for="restore" style="display:inline-block">Restaurer<input id="restore" type="file" accept=".json,application/json" hidden></label></div>'+
@@ -920,6 +938,7 @@ if("serviceWorker" in navigator && location.protocol==="https:" && !/claude/.tes
   navigator.serviceWorker.register("sw.js",{updateViaCache:"none"}).then(r=>{ r.update().catch(()=>{}); document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") r.update().catch(()=>{}); }); }).catch(()=>{});
 }catch(e){} }
 if(!Sync.enabled) runRecurring();
+setTimeout(()=>{ if(Sync.enabled && Sync.session && !Sync.loaded && applyRecurring()){ Store.save(S); if(!draft) render(); } }, 8000);
 setInterval(()=>{ if(Sync.enabled && !Sync.loaded) return; if(runRecurring() && !draft) render(); }, 10*60*1000);
 document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible" && !Sync.enabled && runRecurring()) render(); });
 route();
