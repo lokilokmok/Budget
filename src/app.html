@@ -171,7 +171,7 @@ nav.tabs a[aria-current="page"]{color:var(--accent)}
 (function(){
 "use strict";
 const KEY = "foyer-budget-v1";
-const APP_VERSION = "1.4 (Apple Pay)";
+const APP_VERSION = "1.5 (prélèvements auto)";
 const MABBR = ["Janv.","Févr.","Mars","Avr.","Mai","Juin","Juil.","Août","Sept.","Oct.","Nov.","Déc."];
 const MONTHS = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
 const GROUPS = {
@@ -256,16 +256,20 @@ const RECUR = ["fixe","revenu","epargne"];
 function dueDate(ym, day){ const y=+ym.slice(0,4), m=+ym.slice(5,7); const last=new Date(y,m,0).getDate(); return ym+"-"+pad(Math.min(day,last)); }
 const autoId = (c,ym) => "auto-"+c.id+"-"+ym;
 function hasOpIn(catId, ym){ return S.ops.some(o=>o.cat===catId && ymOf(o.date)===ym); }
+// a real entry "is" the planned bill when it is in the same category and month, with a close amount
+const closeAmt = (a,b) => Math.abs(a-b) <= Math.max(5, 0.25*b);
+function billPaid(c, ym){ return S.ops.some(o=>o.cat===c.id && ymOf(o.date)===ym && (o.src==="auto" || closeAmt(+o.amount, +c.budget))); }
 function applyRecurring(){
-  const today=todayISO(), tym=today.slice(0,7), yms=[shiftMonth(tym,-1), tym];
+  const today=todayISO(), tym=today.slice(0,7);
   if(!Array.isArray(S.autoSkip)) S.autoSkip=[];
   let added=0;
   for(const c of S.cats){
     const day=+c.day; if(!day || !(+c.budget>0) || !RECUR.includes(c.group)) continue;
-    for(const ym of yms){
-      if(c.since && ym<c.since) continue;
+    // catch up every month from when the date was set (max 12 months back) to now
+    let ym = c.since && c.since<=tym ? c.since : tym; if(ym < shiftMonth(tym,-12)) ym = shiftMonth(tym,-12);
+    for(; ym<=tym; ym=shiftMonth(ym,1)){
       const d=dueDate(ym,day), id=autoId(c,ym);
-      if(d>today || S.autoSkip.includes(id) || hasOpIn(c.id,ym)) continue;
+      if(d>today || S.autoSkip.includes(id) || S.ops.some(o=>o.id===id) || billPaid(c,ym)) continue;
       S.ops.push({id, date:d, label:catName(c), amount:+c.budget, flow:c.group==="revenu"?"in":"out", cat:c.id, who:c.id==="sal1"?"p1":c.id==="sal2"?"p2":"commun", src:"auto", t:Date.now()});
       added++;
     }
@@ -274,13 +278,13 @@ function applyRecurring(){
 }
 function runRecurring(){ if(applyRecurring()){ persist(); return true; } return false; }
 // a real entry (manual or imported) replaces the automatic one of the same category and month
-function dropAutoFor(catId, ym, exceptId){ const before=S.ops.length; S.ops=S.ops.filter(o=>!(o.src==="auto" && o.cat===catId && ymOf(o.date)===ym && o.id!==exceptId)); return before-S.ops.length; }
+function dropAutoFor(catId, ym, exceptId, amount){ const c=catById(catId); if(!c || (amount!=null && !closeAmt(+amount, +c.budget))) return 0; const before=S.ops.length; const gone=S.ops.filter(o=>o.src==="auto" && o.cat===catId && ymOf(o.date)===ym && o.id!==exceptId); if(!gone.length) return 0; if(!Array.isArray(S.autoSkip)) S.autoSkip=[]; gone.forEach(o=>{ if(!S.autoSkip.includes(o.id)) S.autoSkip.push(o.id); }); S.ops=S.ops.filter(o=>!gone.includes(o)); return before-S.ops.length; }
 
 /* ---------- shared sync (Supabase). Off when no config: the app stays local-only. ---------- */
 const CFG = window.BUDGET_CONFIG || {};
 const Sync = {
   enabled: !!(CFG.url && CFG.key && window.supabase),
-  sb: null, session: null, hh: null, snap: {}, metaSnap: "", timer: null, busy: false, status: "local", members: [], invites: [],
+  sb: null, session: null, hh: null, loaded: false, snap: {}, metaSnap: "", timer: null, busy: false, status: "local", members: [], invites: [],
   async init(){
     if(!this.enabled) return;
     this.sb = window.supabase.createClient(CFG.url, CFG.key, {auth:{persistSession:true, autoRefreshToken:true}});
@@ -310,24 +314,24 @@ const Sync = {
   async pull(first){
     if(!this.hh) return;
     try{
-      await this.push();
+      if(this.loaded) await this.push();
       const [{data:ops,error:e1},{data:meta,error:e2}] = await Promise.all([
         this.sb.from("ops").select("id,data,deleted").eq("household_id",this.hh),
         this.sb.from("meta").select("data").eq("household_id",this.hh).maybeSingle()]);
       if(e1||e2) throw (e1||e2);
-      if(first && (!ops||!ops.length) && S.ops.some(o=>!o.ex)){ this.snap={}; this.metaSnap=""; await this.push(true); return this.pull(); }
+      if(first && (!ops||!ops.length) && !meta && S.ops.some(o=>!o.ex)){ this.loaded=true; this.snap={}; this.metaSnap=""; await this.push(true); return this.pull(); }
       if(meta && meta.data && meta.data.cats){ S.names=meta.data.names||S.names; S.cats=meta.data.cats; S.rules=meta.data.rules||[]; S.autoSkip=meta.data.autoSkip||[]; this.metaSnap=this.metaOf(); }
       else { this.metaSnap=""; }
       const live = (ops||[]).filter(r=>!r.deleted).map(r=>r.data);
       S.ops = live; this.snap = {}; for(const o of live) this.snap[o.id]=JSON.stringify(o);
-      Store.save(S); this.status="ok";
+      Store.save(S); this.status="ok"; this.loaded=true;
       let ap=0; for(const o of S.ops){ if(o.src==="applepay" && !o.g){ o.g=true; if(!o.cat) o.cat=guessCat(o.label,"out",o.who)||null; ap++; } }
       if(applyRecurring() || ap){ Store.save(S); this.schedule(); }
       if(!meta) await this.push();
     }catch(e){ this.status="offline"; }
     if(!draft) render();
   },
-  schedule(){ if(!this.hh) return; clearTimeout(this.timer); this.timer=setTimeout(()=>this.push(),400); },
+  schedule(){ if(!this.hh || !this.loaded) return; clearTimeout(this.timer); this.timer=setTimeout(()=>this.push(),400); },
   async push(force){
     if(!this.hh || (this.busy && !force)) return;
     this.busy=true;
@@ -462,7 +466,7 @@ function viewMois(){
   const tot = parts.reduce((a,p)=>a+Math.max(0,p.v),0);
   let html = ex + unc;
   const tym = todayISO().slice(0,7);
-  const upcoming = cur>=tym ? S.cats.filter(c=>+c.day && +c.budget>0 && RECUR.includes(c.group) && !hasOpIn(c.id,cur) && !(S.autoSkip||[]).includes(autoId(c,cur)) && (!c.since||cur>=c.since)).map(c=>({c, d:dueDate(cur,+c.day)})).filter(x=>cur>tym || x.d>todayISO()).sort((a,b)=>a.d.localeCompare(b.d)) : [];
+  const upcoming = cur>=tym ? S.cats.filter(c=>+c.day && +c.budget>0 && RECUR.includes(c.group) && !billPaid(c,cur) && !(S.autoSkip||[]).includes(autoId(c,cur)) && (!c.since||cur>=c.since)).map(c=>({c, d:dueDate(cur,+c.day)})).filter(x=>cur>tym || x.d>todayISO()).sort((a,b)=>a.d.localeCompare(b.d)) : [];
   const upOut = upcoming.filter(x=>x.c.group!=="revenu").reduce((a,x)=>a+(+x.c.budget),0);
   const upCard = upcoming.length ? '<section class="card"><div class="row" style="margin-bottom:6px"><h2>Prochains prélèvements</h2><span class="num muted" style="font-size:13px">'+esc(money0(upOut))+' à venir</span></div>'+upcoming.map(x=>'<div class="kv"><span><span class="dot" style="background:'+GROUPS[x.c.group].color+'"></span>'+esc(catName(x.c))+' <span class="muted" style="font-size:12.5px">· le '+(+x.d.slice(8,10))+'</span></span><span class="num'+(x.c.group==="revenu"?'" style="color:var(--good)':'')+'">'+(x.c.group==="revenu"?"+":"−")+esc(money(+x.c.budget))+'</span></div>').join("")+'<p class="muted" style="font-size:12px;margin:8px 0 0">Ajoutés automatiquement à leur date. Un relevé importé les remplace par le montant réel.</p></section>' : "";
   html += '<section class="hero" aria-label="Reste à dépenser"><div class="eyebrow">Reste à dépenser · '+esc(MONTHS[+cur.slice(5,7)-1])+'</div>'+
@@ -852,7 +856,7 @@ document.addEventListener("click", e=>{
       if(!draft.date){ toast("Indiquez une date"); return; }
       const o={id:draft.id,date:draft.date,label:draft.label.trim(),amount:Math.abs(amt),flow:draft.flow,cat:draft.cat||null,who:draft.who,src:draft.src||"manuel",t:Date.now()};
       const i=S.ops.findIndex(x=>x.id===o.id);
-      if(i>=0){ const prev=S.ops[i]; if(prev.src==="import" && o.cat && prev.cat!==o.cat) learn(o.label,o.cat); S.ops[i]=Object.assign(prev,o); } else { S.ops.push(o); if(o.cat && dropAutoFor(o.cat, ymOf(o.date), o.id)) toast("Remplace le prélèvement automatique"); }
+      if(i>=0){ const prev=S.ops[i]; if(prev.src==="import" && o.cat && prev.cat!==o.cat) learn(o.label,o.cat); S.ops[i]=Object.assign(prev,o); } else { S.ops.push(o); if(o.cat && dropAutoFor(o.cat, ymOf(o.date), o.id, o.amount)) toast("Remplace le prélèvement automatique"); }
       persist(); draft=null; renderSheet(); toast(i>=0?"Modifié":"Ajouté"); render(); break; }
     case "delOp": if(ui.confirm!=="op:"+draft.id){ ui.confirm="op:"+draft.id; readSheet(); renderSheet(); return; } if(String(draft.id).startsWith("auto-")){ if(!Array.isArray(S.autoSkip)) S.autoSkip=[]; if(!S.autoSkip.includes(draft.id)) S.autoSkip.push(draft.id); } S.ops=S.ops.filter(x=>x.id!==draft.id); persist(); draft=null; ui.confirm=null; renderSheet(); toast("Supprimé"); render(); break;
     case "openCat": ui.opCat=el.dataset.id; ui.opFilter="all"; ui.opQuery=""; location.hash="#operations"; break;
@@ -864,7 +868,7 @@ document.addEventListener("click", e=>{
     case "impCancel": ui.imp={who:(ui.imp&&ui.imp.who)||"p1"}; render(); break;
     case "impGo": {
       const who=ui.imp.who; let n=0;
-      for(const r of ui.imp.rows){ if(!r.keep) continue; if(r.cat) dropAutoFor(r.cat, ymOf(r.date)); S.ops.push({id:uid(),date:r.date,label:r.label,amount:r.amount,flow:r.flow,cat:r.cat||null,who,src:"import",t:Date.now()}); n++; if(r.cat && r.touched) learn(r.label,r.cat); }
+      for(const r of ui.imp.rows){ if(!r.keep) continue; if(r.cat) dropAutoFor(r.cat, ymOf(r.date), null, r.amount); S.ops.push({id:uid(),date:r.date,label:r.label,amount:r.amount,flow:r.flow,cat:r.cat||null,who,src:"import",t:Date.now()}); n++; if(r.cat && r.touched) learn(r.label,r.cat); }
       persist(); const months=[...new Set(ui.imp.rows.filter(r=>r.keep).map(r=>ymOf(r.date)))].sort(); if(months.length) cur=months[months.length-1];
       ui.imp={who}; toast(n+" opérations importées"); location.hash="#mois"; render(); break; }
     case "setOpen": ui.setOpen = ui.setOpen===v?null:v; render(); break;
@@ -916,6 +920,7 @@ if("serviceWorker" in navigator && location.protocol==="https:" && !/claude/.tes
   navigator.serviceWorker.register("sw.js",{updateViaCache:"none"}).then(r=>{ r.update().catch(()=>{}); document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") r.update().catch(()=>{}); }); }).catch(()=>{});
 }catch(e){} }
 if(!Sync.enabled) runRecurring();
+setInterval(()=>{ if(Sync.enabled && !Sync.loaded) return; if(runRecurring() && !draft) render(); }, 10*60*1000);
 document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible" && !Sync.enabled && runRecurring()) render(); });
 route();
 Sync.init();
